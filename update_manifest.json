@@ -7,8 +7,8 @@
     },
     {
       "path": "frontend/dashboard.html",
-      "sha256": "dd472891c3c6ff501e72748a160bb748bee18b0d25d616d89eb973bc80bb075e",
-      "size": 593404
+      "sha256": "6b594e54a9ff11f8a9b9c1cc4ab02e5861f3c685c00e0abedd262500aa45f91b",
+      "size": 593762
     },
     {
       "path": "frontend/favicon.svg",
@@ -637,8 +637,8 @@
     },
     {
       "path": "src/server_app.py",
-      "sha256": "a38a4533249dd9cfccd1cb323ce11656a8c1e49a7b7b6c100f4570a0ff05f91a",
-      "size": 32066
+      "sha256": "64358758bcc317dd37221d0708152f731afe74bc6d968e6a94ba328a7d554216",
+      "size": 32154
     },
     {
       "path": "src/tools/__init__.py",
@@ -862,8 +862,8 @@
     },
     {
       "path": "src/web/auth.py",
-      "sha256": "0a3cd287f159be947764a979843f6a94c3c2d08a6b7de607d8acafded660d906",
-      "size": 38508
+      "sha256": "b7c90ee65c0b21773bf725bdb2ae1695d93f1d6743d09a8d30d79dcc9a695b71",
+      "size": 40978
     },
     {
       "path": "src/web/autorecall.py",
