@@ -197,6 +197,19 @@ def test_other_paths_pass_through(stack):
     assert up.requests[-1][0] == "/v1/models"
 
 
+def test_disallowed_upstream_scheme_returns_bad_gateway():
+    gw = ob_gateway.Gateway("file://localhost/unused", ob_gateway.OB("http://localhost", "", "s"))
+    server, url = _serve(ob_gateway.make_handler(gw))
+    try:
+        with pytest.raises(urllib.error.HTTPError) as err:
+            _DIRECT.open(url + "/v1/models", timeout=5)
+        with err.value as response:
+            assert response.code == 502
+            assert "网址协议只允许 http 或 https" in json.load(response)["error"]["message"]
+    finally:
+        server.shutdown()
+
+
 def test_ob_down_still_answers():
     ob, up = FakeOB(down=True), FakeUpstream()
     gw = ob_gateway.Gateway(up.url + "/v1", ob_gateway.OB(ob.url, "tok", "s"), recall_timeout=2)
@@ -233,6 +246,10 @@ def test_refuses_public_bind_without_key():
         ob_gateway.main(["--upstream", "http://x/v1", "--host", "0.0.0.0"])
     with pytest.raises(SystemExit):
         ob_gateway.main(["--upstream", "http://x/v1", "--upstream-key", "sk"])
+
+
+def test_gateway_fingerprint_keeps_legacy_value():
+    assert ob_gateway._sha("用户", "回复") == "3d65dcfa1876192c849c33f428a558778d388287"
 
 
 def test_helpers():

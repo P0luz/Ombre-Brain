@@ -54,6 +54,26 @@ def test_unreachable_ob_spools_then_flush_delivers(tmp_path):
         ob.server.shutdown()
 
 
+def test_disallowed_scheme_preserves_spool_for_retry(tmp_path):
+    down = f"http://127.0.0.1:{_free_port()}"
+    _deliver(tmp_path, down, STOP)
+    [pending] = _spool(tmp_path)
+    original = pending.read_bytes()
+
+    result = subprocess.run([sys.executable, str(_HOOK), "--flush"], capture_output=True, text=True,
+                            env=_env(tmp_path, "file://localhost/unused"), timeout=30)
+    assert result.returncode == 0 and result.stdout == result.stderr == ""
+    assert _spool(tmp_path) == [pending] and pending.read_bytes() == original
+
+    ob = FakeOB()
+    try:
+        subprocess.run([sys.executable, str(_HOOK), "--flush"], env=_env(tmp_path, ob.url), timeout=30, check=True)
+        assert [c[1] for c in ob.calls if c[0] == "stop"] == [STOP]
+        assert _spool(tmp_path) == []
+    finally:
+        ob.server.shutdown()
+
+
 def test_server_error_spools(tmp_path):
     bad = FakeOB(down=True)  # 一律 500
     try:

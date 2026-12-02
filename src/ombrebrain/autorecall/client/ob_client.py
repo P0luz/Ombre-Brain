@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -23,11 +24,18 @@ import uuid
 _DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
+class _SchemeValueError(ValueError):
+    """网址协议不是 http / https。单独成类，调用方只接它，不连带吞掉别的 ValueError。"""
+
+
 def _open(request, timeout: float):
     """本机地址绕过系统代理（macOS 上 urllib 会把 127.0.0.1 也交给系统代理，实测 503）。"""
-    if (urllib.request.urlparse(request.full_url).hostname or "") in ("127.0.0.1", "localhost", "::1"):
+    target = urllib.parse.urlsplit(request.full_url)
+    if target.scheme not in ("http", "https"):
+        raise _SchemeValueError("网址协议只允许 http 或 https")
+    if target.hostname in ("127.0.0.1", "localhost", "::1"):
         return _DIRECT.open(request, timeout=timeout)
-    return urllib.request.urlopen(request, timeout=timeout)
+    return urllib.request.urlopen(request, timeout=timeout)  # nosec B310 - 协议已在上方校验
 
 
 class OBClient:

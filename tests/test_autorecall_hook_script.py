@@ -95,7 +95,7 @@ def test_stop_sends_last_assistant_message(server):
     code, out = _run("stop", {"session_id": "s", "prompt_id": "p1", "last_assistant_message": "好呀"}, server)
     assert code == 0 and out == ""
     [message] = _wait_calls()[0][2]["messages"]
-    assert message["key"].startswith("a:p1:") and message["text"] == "好呀"
+    assert message["key"] == "a:p1:9cc03517" and message["text"] == "好呀"
 
 
 def test_session_end_backfills_user_text_only(server, tmp_path):
@@ -146,6 +146,21 @@ def test_silent_without_token_or_unknown_mode(server, mode, payload):
 def test_unreachable_server_is_silent():
     code, out = _run("prompt", {"session_id": "s", "prompt": "还记得吗"}, "http://127.0.0.1:9")
     assert code == 0 and out == ""
+
+
+@pytest.mark.parametrize("argv,payload,expected_stdout", [
+    (["prompt"], {"session_id": "s", "prompt": "还记得吗"}, ""),
+    (["--client", "antigravity", "session-start"], {"conversationId": "s"}, "{}\n"),
+    (["--deliver", "stop"], {"session_id": "s", "messages": []}, ""),
+])
+def test_disallowed_server_scheme_is_silent(tmp_path, argv, payload, expected_stdout):
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), *argv], input=json.dumps(payload), capture_output=True, text=True,
+        env={"OB_HOOK_TOKEN": "tok", "OB_URL": "file://localhost/unused", "OB_RELAY": "0",
+             "OB_RELAY_STATE": str(tmp_path / "relay.json")}, timeout=30,
+    )
+    assert result.returncode == 0 and result.stdout == expected_stdout and result.stderr == ""
+    assert "ValueError" in (tmp_path / "ob_hook.log").read_text(encoding="utf-8")
 
 
 def test_garbage_stdin_is_silent(server):

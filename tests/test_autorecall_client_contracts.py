@@ -9,15 +9,68 @@ import os
 import subprocess
 import sys
 import time
+import urllib.request
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
+
+from ombrebrain.autorecall import service
+from ombrebrain.autorecall.client import install, ob_client, ob_gateway, ob_hook
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_autorecall_gateway import FakeOB, _wait  # noqa: E402
 
 _ROOT = Path(__file__).resolve().parent / "fixtures" / "autorecall_clients"
 _HOOK = Path(__file__).resolve().parents[1] / "src" / "ombrebrain" / "autorecall" / "client" / "ob_hook.py"
+
+
+@pytest.fixture(params=[ob_hook, ob_gateway, ob_client, install], ids=["hook", "gateway", "sdk", "installer"])
+def openers(request, monkeypatch):
+    module = request.param
+    direct = Mock()
+    proxied = Mock()
+    monkeypatch.setattr(module._DIRECT, "open", direct)
+    monkeypatch.setattr(urllib.request, "urlopen", proxied)
+    return module, direct, proxied
+
+
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_open_allows_http_and_https(openers, scheme):
+    module, direct, proxied = openers
+    remote = f"{scheme}://ob.example.test/"
+    request = remote if module is install else urllib.request.Request(remote)
+    local = urllib.request.Request(f"{scheme}://127.0.0.1/")
+
+    assert module._open(request, 5) is proxied.return_value
+    assert module._open(local, 5) is direct.return_value
+    proxied.assert_called_once_with(request, timeout=5)
+    direct.assert_called_once_with(local, timeout=5)
+
+
+@pytest.mark.parametrize("url", ["file:///unused", "file://localhost/unused", "ftp://ob.example.test/"])
+def test_open_rejects_other_schemes_before_opening(openers, url):
+    module, direct, proxied = openers
+    request = urllib.request.Request(url)
+    with pytest.raises(ValueError):
+        module._open(request, 5)
+    if module is install:
+        with pytest.raises(ValueError):
+            module._open(url, 5)
+    direct.assert_not_called()
+    proxied.assert_not_called()
+
+
+def test_hook_fingerprints_keep_legacy_values(tmp_path, monkeypatch):
+    client_dir = tmp_path / "client"
+    client_dir.mkdir()
+    hook_source = client_dir / "ob_hook.py"
+    hook_source.write_bytes(b"line 1\r\nline 2\r\n")
+    monkeypatch.setattr(service, "__file__", str(tmp_path / "service.py"))
+    monkeypatch.setattr(ob_hook, "__file__", str(hook_source))
+
+    assert service.bundled_hook_hash() == "5e841ee02c64"
+    assert ob_hook._script_hash() == "5e841ee02c64"
 
 
 def _cases():

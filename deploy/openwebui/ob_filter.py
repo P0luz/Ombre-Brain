@@ -37,7 +37,8 @@ def _text(content) -> str:
 
 
 def _sha(*parts: str) -> str:
-    return hashlib.sha1("\x1f".join(parts).encode("utf-8")).hexdigest()
+    # 仅作非安全用途的内容指纹和去重键，省略新参数以兼容旧解释器。
+    return hashlib.sha1("\x1f".join(parts).encode("utf-8")).hexdigest()  # nosec B324
 
 
 class Filter:

@@ -20,6 +20,10 @@ def _load():
     return module
 
 
+def test_openwebui_fingerprint_keeps_legacy_value():
+    assert _load()._sha("用户", "回复") == "3d65dcfa1876192c849c33f428a558778d388287"
+
+
 @pytest.fixture
 def setup():
     ob = FakeOB()

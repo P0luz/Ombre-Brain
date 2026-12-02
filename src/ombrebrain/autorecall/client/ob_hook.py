@@ -48,6 +48,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 import urllib.error
+import urllib.parse
 import urllib.request
 
 _TIMEOUTS = {"session-start": 40, "prompt": 12, "stop": 25, "session-end": 8, "pre-compact": 8}
@@ -245,13 +246,19 @@ def _clear_pending() -> None:
 _DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
+class _SchemeValueError(ValueError):
+    """网址协议不是 http / https。单独成类，调用方只接它，不连带吞掉别的 ValueError。"""
+
+
 def _open(request, timeout: float):
     """本机地址（OB 在本机 / 本地中继）绕过系统代理——macOS 上 urllib 会读系统代理，
     实测连发往 127.0.0.1 的请求都被代理接走（返回 503）。远端地址照常走系统代理。"""
-    host = urllib.request.urlparse(request.full_url).hostname or ""
-    if host in ("127.0.0.1", "localhost", "::1"):
+    target = urllib.parse.urlsplit(request.full_url)
+    if target.scheme not in ("http", "https"):
+        raise _SchemeValueError("网址协议只允许 http 或 https")
+    if target.hostname in ("127.0.0.1", "localhost", "::1"):
         return _DIRECT.open(request, timeout=timeout)
-    return urllib.request.urlopen(request, timeout=timeout)
+    return urllib.request.urlopen(request, timeout=timeout)  # nosec B310 - 协议已在上方校验
 
 
 # ---- 断线不丢：发不出去的「存回复 / 关窗补存」先落盘，连上后补发 ----
@@ -302,7 +309,8 @@ def _script_hash() -> str:
     """本脚本内容的摘要（统一换行后）：OB 拿它和自带的那份比，不一样就在面板上提示「钩子脚本过期」。"""
     try:
         raw = Path(__file__).read_bytes().replace(b"\r\n", b"\n")
-        return hashlib.sha1(raw).hexdigest()[:12]
+        # 仅作非安全用途的内容指纹，省略新参数以兼容旧解释器。
+        return hashlib.sha1(raw).hexdigest()[:12]  # nosec B324
     except OSError:
         return ""
 
@@ -374,6 +382,8 @@ def _post_raw(path: str, body: bytes, timeout: float = 20) -> int:
             return response.status
     except urllib.error.HTTPError as exc:
         return exc.code
+    except _SchemeValueError:
+        return 0  # 地址校验失败，保留待发记录以便修正后重试。
 
 
 def _flush_spool() -> int:
@@ -759,7 +769,8 @@ def main() -> int:
         if not text.strip():
             return 0
         # 同一个 prompt 可能停不止一次（Stop 钩子让它续写），带上内容摘要区分。
-        digest = hashlib.sha1(text.encode("utf-8")).hexdigest()[:8]
+        # 仅作非安全用途的去重键，省略新参数以兼容旧解释器。
+        digest = hashlib.sha1(text.encode("utf-8")).hexdigest()[:8]  # nosec B324
         key = f"a:{prompt_id}:{digest}" if prompt_id else f"a:rand-{uuid.uuid4().hex}"
         payload = {"session_id": session_id, "cwd": cwd, "messages": [
             {"key": key, "role": "assistant", "text": text},

@@ -157,8 +157,8 @@
     },
     {
       "path": "src/ombrebrain/autorecall/client/install.py",
-      "sha256": "50e296da2d4626717938845bfd356ee9648568f15ce548099d6d111b34285e4d",
-      "size": 23323
+      "sha256": "ad72cc25811a48d38439240c4fe360fb5a0569486885e46eee598c27a6295717",
+      "size": 23786
     },
     {
       "path": "src/ombrebrain/autorecall/client/ob_client.mjs",
@@ -167,18 +167,18 @@
     },
     {
       "path": "src/ombrebrain/autorecall/client/ob_client.py",
-      "sha256": "b9ce7fa888d5b98eac8a61c43e9e1fb162d49c6785a684f7f94e8d3915a58e35",
-      "size": 3622
+      "sha256": "1dd488328d6cc1a3109490af5a7a7814990771ad970b16cf678d97f79edd3869",
+      "size": 3967
     },
     {
       "path": "src/ombrebrain/autorecall/client/ob_gateway.py",
-      "sha256": "8b2597a8a7cf46d7d58451853c1e482aae58bae95519bc3293f6d3a2c50c62cf",
-      "size": 20600
+      "sha256": "41e1d1e4e45412e9b2b83ca587d77584638516a871a125d50444b77ad6580ef6",
+      "size": 21083
     },
     {
       "path": "src/ombrebrain/autorecall/client/ob_hook.py",
-      "sha256": "5a824c9590bf622ed9c84921599785d49f37ae92d06b767801f0cca28191f03c",
-      "size": 35922
+      "sha256": "975849110fda95135a2cf48e2eb62637639797c06a65f1ab8fa06d1745971ba0",
+      "size": 36570
     },
     {
       "path": "src/ombrebrain/autorecall/client/ob_relay.py",
@@ -197,8 +197,8 @@
     },
     {
       "path": "src/ombrebrain/autorecall/service.py",
-      "sha256": "d48d498ee3bb1235869c4081b943ea50e2447baa52bf379e6f2f99107d49ec16",
-      "size": 36305
+      "sha256": "747944dc4879f63fe7c815e40bd6b8713430127f45f51e14724698a90885625f",
+      "size": 36328
     },
     {
       "path": "src/ombrebrain/autorecall/transcript_store.py",

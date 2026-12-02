@@ -128,7 +128,7 @@ def bundled_hook_hash() -> str:
         raw = (Path(__file__).resolve().parent / "client" / "ob_hook.py").read_bytes().replace(b"\r\n", b"\n")
     except OSError:
         return ""
-    return hashlib.sha1(raw).hexdigest()[:12]
+    return hashlib.sha1(raw, usedforsecurity=False).hexdigest()[:12]
 
 
 def path_excluded(cwd: str, excludes: list[str]) -> bool:

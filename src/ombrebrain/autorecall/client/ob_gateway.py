@@ -40,6 +40,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -66,11 +67,18 @@ def _is_local(host: str) -> bool:
         return False
 
 
+class _SchemeValueError(ValueError):
+    """网址协议不是 http / https。单独成类，调用方只接它，不连带吞掉别的 ValueError。"""
+
+
 def _open(request, timeout: float):
     """本机地址绕过系统代理（macOS 上 urllib 会把 127.0.0.1 也交给系统代理，实测 503）。"""
-    if _is_local(urllib.request.urlparse(request.full_url).hostname or ""):
+    target = urllib.parse.urlsplit(request.full_url)
+    if target.scheme not in ("http", "https"):
+        raise _SchemeValueError("网址协议只允许 http 或 https")
+    if _is_local(target.hostname or ""):
         return _DIRECT.open(request, timeout=timeout)
-    return urllib.request.urlopen(request, timeout=timeout)
+    return urllib.request.urlopen(request, timeout=timeout)  # nosec B310 - 协议已在上方校验
 
 
 def text_of(content) -> str:
@@ -84,7 +92,8 @@ def text_of(content) -> str:
 
 
 def _sha(*parts: str) -> str:
-    return hashlib.sha1("\x1f".join(parts).encode("utf-8")).hexdigest()
+    # 仅作非安全用途的内容指纹和去重键，省略新参数以兼容旧解释器。
+    return hashlib.sha1("\x1f".join(parts).encode("utf-8")).hexdigest()  # nosec B324
 
 
 def session_id_for(scope: str, messages: list) -> str:
@@ -332,7 +341,7 @@ def make_handler(gw: Gateway):
             except urllib.error.HTTPError as exc:
                 upstream = exc  # 4xx/5xx 原样转回去，不存
                 turn = None
-            except (urllib.error.URLError, OSError) as exc:
+            except (urllib.error.URLError, OSError, _SchemeValueError) as exc:
                 return self._send_json(502, {"error": {"message": f"upstream unreachable: {exc}"}})
             with upstream:
                 if stream and upstream.status == 200:

@@ -83,13 +83,18 @@ def _say(message: str) -> None:
 _DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
+class _SchemeValueError(ValueError):
+    """网址协议不是 http / https。单独成类，调用方只接它，不连带吞掉别的 ValueError。"""
+
+
 def _open(request, timeout: float):
     """本机地址绕过系统代理（macOS 上 urllib 会把 127.0.0.1 也交给代理）；远端照常。"""
-    target = request if isinstance(request, str) else request.full_url
-    host = urllib.parse.urlsplit(target).hostname or ""
-    if host in ("127.0.0.1", "localhost", "::1"):
+    target = urllib.parse.urlsplit(request if isinstance(request, str) else request.full_url)
+    if target.scheme not in ("http", "https"):
+        raise _SchemeValueError("网址协议只允许 http 或 https")
+    if target.hostname in ("127.0.0.1", "localhost", "::1"):
         return _DIRECT.open(request, timeout=timeout)
-    return urllib.request.urlopen(request, timeout=timeout)
+    return urllib.request.urlopen(request, timeout=timeout)  # nosec B310 - 协议已在上方校验
 
 
 def _fetch(url: str, timeout: float = 15) -> bytes:
@@ -322,7 +327,8 @@ def run_check(settings_path: Path, client: str = "claude", hooks_dir: Path | Non
         data = json.dumps({"session_id": session, "cwd": os.getcwd(), **extra,
                            "conversationId": session, "workspacePaths": [os.getcwd()]})  # 后两项给 Antigravity
         try:
-            subprocess.run(command, shell=True, input=data, text=True, env=env, timeout=60,
+            # 执行用户自己在 settings.json 登记的钩子命令，须经 shell 才与 Claude Code 的实际执行方式一致。
+            subprocess.run(command, shell=True, input=data, text=True, env=env, timeout=60,  # nosec B602
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except subprocess.TimeoutExpired:
             pass
@@ -447,7 +453,7 @@ def main(argv=None) -> int:
             # 自己也留一份，以后 `python3 ~/.claude/hooks/install.py --check` 就能离线自检。
             hook_path.with_name("install.py"): _client_source(url, "install.py", b"def run_check("),
         }
-    except (urllib.error.URLError, OSError, RuntimeError) as exc:
+    except (urllib.error.URLError, OSError, RuntimeError, _SchemeValueError) as exc:
         _say(f"✗ 拿不到钩子脚本：{exc}")
         return 1
     hook_path.parent.mkdir(parents=True, exist_ok=True)
