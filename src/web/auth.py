@@ -21,14 +21,19 @@ import hashlib
 import ipaddress
 import math
 import os
+import secrets
 import socket
 import sqlite3
+import sys
 import threading
 import time
 from contextlib import closing
+from pathlib import Path
 
 from starlette.requests import Request
 from starlette.responses import Response
+
+from ombrebrain.security.deployment_profile import assess_mcp_network_safety
 
 from . import _shared as sh
 
@@ -39,6 +44,19 @@ _PASSWORD_WORK_MAX_CONCURRENCY = 2
 _RECOVERY_WINDOW_SECONDS = 900
 _RECOVERY_SOURCE_ATTEMPTS = 5
 _RECOVERY_TOTAL_ATTEMPTS = 20
+_IPV4_ROUTE_TABLE = Path("/proc/net/route")
+_setup_code: str | None = None
+
+
+def initialize_setup_code() -> None:
+    """Print the process-local first-run code once, outside the Dashboard log."""
+    global _setup_code
+    if _setup_code is not None or os.environ.get("OMBRE_SETUP_TOKEN", "").strip():
+        return
+    if not sh._is_setup_needed():
+        return
+    _setup_code = secrets.token_urlsafe(sh._SESSION_TOKEN_BYTES)
+    print(f"[auth] Dashboard 首次设置码 / First-time setup code: {_setup_code}", flush=True)
 
 
 def _reserve_recovery_attempt(request) -> int:
@@ -183,7 +201,10 @@ def _loopback_host_authority(authority: object) -> bool:
             or not port_text.isdecimal()
         ):
             return False
-        port = int(port_text)
+        try:
+            port = int(port_text)
+        except ValueError:
+            return False
         if not 1 <= port <= 65535:
             return False
     return _is_explicit_loopback_host(host)
@@ -202,14 +223,27 @@ def _request_has_one_loopback_host(request: Request) -> bool:
     return len(values) == 1 and _loopback_host_authority(values[0])
 
 
-def _setup_request_allowed(request: Request) -> bool:
-    """Allow password bootstrap locally, or remotely with an explicit secret."""
-    configured_token = os.environ.get("OMBRE_SETUP_TOKEN", "").strip()
-    supplied_token = request.headers.get("X-Ombre-Setup-Token", "").strip()
-    if configured_token and supplied_token and sh._constant_time_text_equal(
-        configured_token, supplied_token
-    ):
-        return True
+def _container_default_gateway() -> ipaddress.IPv4Address | None:
+    """Read the IPv4 default gateway in this process's Linux network namespace."""
+    gateways = set()
+    try:
+        for line in _IPV4_ROUTE_TABLE.read_text(encoding="ascii").splitlines()[1:]:
+            fields = line.split()
+            if not fields or fields[1] != "00000000" or fields[7] != "00000000":
+                continue
+            flags = int(fields[3], 16)
+            # RTF_UP | RTF_GATEWAY, excluding RTF_REJECT.
+            if flags & 0x203 != 0x003:
+                continue
+            gateway = ipaddress.IPv4Address(int(fields[2], 16).to_bytes(4, sys.byteorder))
+            if not gateway.is_unspecified:
+                gateways.add(gateway)
+    except (OSError, ValueError, OverflowError, IndexError):
+        return None
+    return gateways.pop() if len(gateways) == 1 else None
+
+
+def _setup_allowed_without_code(request: Request) -> bool:
     # Forwarding headers mean the browser is not the direct loopback peer.
     # Treat them conservatively even if the reverse proxy itself is local.
     if any(
@@ -222,11 +256,44 @@ def _setup_request_allowed(request: Request) -> bool:
         )
     ):
         return False
+    if not _request_has_one_loopback_host(request):
+        return False
     client = getattr(request, "client", None)
     host = str(getattr(client, "host", "") or "").strip()
-    return _is_explicit_loopback_host(host) and _request_has_one_loopback_host(
-        request
-    )
+    if _is_explicit_loopback_host(host):
+        return True
+
+    in_docker = sh.in_docker()
+    if not in_docker:
+        return False
+    boundary = assess_mcp_network_safety({}, in_docker=in_docker)
+    if not (boundary["boundary_known"] and boundary["loopback_only"]):
+        return False
+    try:
+        peer = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    gateway = _container_default_gateway()
+    if isinstance(peer, ipaddress.IPv6Address):
+        peer = peer.ipv4_mapped
+    return gateway is not None and peer == gateway
+
+
+def _setup_request_allowed(request: Request) -> bool:
+    """Authorize setup with a valid code or a verified local connection."""
+    configured_token = os.environ.get("OMBRE_SETUP_TOKEN", "").strip() or _setup_code
+    supplied_token = request.headers.get("X-Ombre-Setup-Token", "").strip()
+    if configured_token and supplied_token and sh._constant_time_text_equal(
+        configured_token, supplied_token
+    ):
+        return True
+    return _setup_allowed_without_code(request)
+
+
+def _save_initial_password(password: str) -> None:
+    global _setup_code
+    sh._save_password_hash(password)
+    _setup_code = None
 
 
 def _revoke_mcp_grants() -> None:
@@ -564,15 +631,16 @@ def register(mcp) -> None:
 
     @mcp.custom_route("/auth/status", methods=["GET"])
     async def auth_status(request: Request) -> Response:
-        """Return auth state (authenticated, setup_needed)."""
+        """Return auth state and the current request's first-run requirements."""
         from starlette.responses import JSONResponse
-        return JSONResponse(
-            {
-                "authenticated": sh._is_authenticated(request),
-                "setup_needed": sh._is_setup_needed(),
-            },
-            headers={"Cache-Control": "no-store"},
-        )
+        setup_needed = sh._is_setup_needed()
+        status = {
+            "authenticated": sh._is_authenticated(request),
+            "setup_needed": setup_needed,
+        }
+        if setup_needed:
+            status["setup_requires_code"] = not _setup_allowed_without_code(request)
+        return JSONResponse(status, headers={"Cache-Control": "no-store"})
 
     @mcp.custom_route("/auth/setup", methods=["POST"])
     async def auth_setup_endpoint(request: Request) -> Response:
@@ -580,23 +648,20 @@ def register(mcp) -> None:
         from starlette.responses import JSONResponse
         if not sh._is_setup_needed():
             return JSONResponse({"error": "Already configured"}, status_code=400)
-        if not _setup_request_allowed(request):
-            return JSONResponse(
-                {
-                    "error": (
-                        "Initial password setup is local-only. Set "
-                        "OMBRE_DASHBOARD_PASSWORD before public deployment, or "
-                        "supply X-Ombre-Setup-Token matching OMBRE_SETUP_TOKEN."
-                    )
-                },
-                status_code=403,
-            )
         retry = sh._login_retry_after(request)
         if retry:
             return JSONResponse(
                 {"error": f"尝试过于频繁，请 {retry} 秒后再试"},
                 status_code=429,
                 headers={"Retry-After": str(retry)},
+            )
+        if not _setup_request_allowed(request):
+            supplied_code = request.headers.get("X-Ombre-Setup-Token", "").strip()
+            if supplied_code:
+                sh._record_login_failure(request)
+            return JSONResponse(
+                {"error": "Invalid setup code" if supplied_code else "Setup code required"},
+                status_code=403,
             )
         try:
             body = await request.json()
@@ -621,7 +686,7 @@ def register(mcp) -> None:
             try:
                 sh._revoke_all_sessions()
                 _revoke_mcp_grants()
-                await _run_password_work(sh._save_password_hash, password)
+                await _run_password_work(_save_initial_password, password)
                 token = sh._create_session()
             except Exception as e:
                 return _persistence_failure_response("initial setup", e)

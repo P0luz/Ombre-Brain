@@ -40,8 +40,8 @@
 - `OMBRE_MCP_AUTH_MODE`：`oauth`、`token` 或 `hybrid`。`hybrid` 保留 OAuth 动态注册，同时让 `Authorization: Bearer` 也接受预置静态 Token；关闭鉴权仍由 `OMBRE_MCP_REQUIRE_AUTH=false` 控制。
 - `OMBRE_MCP_TOKEN`：静态 Token / OAuth + 静态 Token 共存模式的预置密钥。
 - `OMBRE_ALLOW_INSECURE_MCP`：Dashboard / 部署向导保存非回环免鉴权组合、以及内置 Tunnel 免鉴权启动时的高风险确认。直接设置 `OMBRE_MCP_REQUIRE_AUTH=false` 会按明确配置生效；该变量不再是启动期暗中改写鉴权开关的条件。
-- `OMBRE_DASHBOARD_PASSWORD`：Dashboard 密码。部署到能被公网/远程访问的机器前建议直接设置此项——首次访问 Dashboard 时弹出的"设置密码"表单只信任本机回环连接（见 `OMBRE_SETUP_TOKEN`），提前设好这个变量能跳过那道限制，远程也能直接登录。4.1.4 起改了这个值（或删掉它改用文件口令）再重启，会撤销所有 Dashboard 登录和 MCP 授权，并作废 `config.yaml` 里的静态 MCP Token（`OMBRE_MCP_TOKEN` 不动）；升级后第一次启动只记录、不撤销，所以请先升级重启一次再改口令，详见 `docs/OPERATIONS.md`「环境变量口令轮换（4.1.4）」。
-- `OMBRE_SETUP_TOKEN`：首次设置密码的远程覆盖口令。默认只有从 `127.0.0.1`/`localhost` 直连（且没有反向代理转发头）的请求才能调用 `/auth/setup`；设置此变量后，远程请求带上请求头 `X-Ombre-Setup-Token: <此变量的值>` 也可以完成首次设置（Dashboard 网页本身不发这个头，需要手动 `curl` 调用一次）。适合"已经部署到云服务器、还没来得及先设 `OMBRE_DASHBOARD_PASSWORD`"这种场景的补救；密码设置成功后这个 token 就不再需要。
+- `OMBRE_DASHBOARD_PASSWORD`：预设 Dashboard 密码。设置后打开面板即可登录。留空时可在面板完成首次设置，远程部署按引导输入设置码，见下项。4.1.4 起改动此值或删掉它改用文件口令，再次启动会撤销所有 Dashboard 登录和 MCP 授权，并作废 `config.yaml` 里的静态 MCP Token，`OMBRE_MCP_TOKEN` 仍然有效。升级后第一次启动只记录当前值，请先升级重启一次再改口令，详见 `docs/OPERATIONS.md`「环境变量口令轮换（4.1.4）」。
+- `OMBRE_SETUP_TOKEN`：可选的自定义首次设置码。面板提示需要设置码时，填入此变量的值。留空且还未设置密码时，服务启动会生成随机设置码，并在启动终端或日志中打印一次。容器部署可用 `docker logs <容器名>` 查看。未设密码就重启时，随机码会更新。密码设置成功后，首次设置入口随即关闭。回环直连可免码。通过容器宿主端口访问时，免码还要求声明回环绑定，且服务看到的对端地址是容器默认网关。两种方式均要求唯一的回环 Host 且请求无转发头。接口客户端仍可通过 `X-Ombre-Setup-Token` 请求头提交设置码。
 - `OMBRE_DASHBOARD_SESSION_DAYS`：Dashboard 登录会话天数。
 - `OMBRE_TRUSTED_PROXY_CIDRS`：可信代理 CIDR，默认 `127.0.0.0/8,::1/128`，至少要包括直接连接 OB 的最后一跳反向代理。只有直接连接方在这些网段里时 OB 才读 `X-Forwarded-*`；4.1.4 起 `X-Forwarded-For` 从右往左跳过这些网段里的地址，取第一个不可信地址作为客户端来源。前面还有会追加 `X-Forwarded-For` 的上游时也可以把它的网段加进来，但 CDN 的公共回源网段由它的所有租户共用，加之前先看 `docs/OPERATIONS.md`「来源识别（4.1.4）」。不是公网客户端 IP 或域名，禁止使用 `0.0.0.0/0`。裸机或源码部署设为空串表示不信任任何代理（内置 Tunnel 也不再被信任：来源、协议、主机三种转发头都不采信，会话 cookie 不带 Secure，没填“公网连接地址”时 OAuth 地址退回 `http://`，详见 `docs/OPERATIONS.md`「来源识别（4.1.4）」），官方 Compose 模板则会把空串换回默认值。官方 Compose 模板会从 `.env` 透传该值，修改后需要重新创建容器。
 

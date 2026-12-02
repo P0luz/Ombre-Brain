@@ -2,6 +2,10 @@
 
 本项目版本号见根目录 `VERSION` 文件，Docker 镜像 tag 与之对应（`p0luz/ombre-brain:<VERSION>`）。
 
+## 未发布
+
+- Dashboard 首次设密可直接在浏览器完成。回环直连可免码。通过容器宿主端口访问时，免码还要求声明回环绑定且请求来自默认网关。两种方式均校验回环 Host 和转发头。其余连接可把启动日志中的一次性设置码或已配置的 `OMBRE_SETUP_TOKEN` 填入引导。密码保存后，随机设置码立即失效。
+
 ## 4.1.4
 
 - 升级提示（口令放在 `OMBRE_DASHBOARD_PASSWORD` 的部署）：请先升级并重启一次，再改口令重启。升级后第一次启动只记录当前口令、不撤销任何登录；如果在升级的同一次重启里已经换了口令，请停掉服务，删除数据目录（Docker 为 `/app/buckets`）里的 `.dashboard_sessions.json` 和 `.dashboard_mcp_tokens.json`，再启动；用静态 MCP Token 的，再到设置页重新生成。

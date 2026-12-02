@@ -730,6 +730,8 @@ class RuntimeLifecycle:
 def install_runtime_lifespan(app: Any, lifecycle: RuntimeLifecycle) -> Any:
     """Compose Ombre runtime services with an app's existing lifespan."""
 
+    from web.auth import initialize_setup_code
+
     parent_lifespan = app.router.lifespan_context
 
     @asynccontextmanager
@@ -737,6 +739,7 @@ def install_runtime_lifespan(app: Any, lifecycle: RuntimeLifecycle) -> Any:
         async with parent_lifespan(lifespan_app):
             await lifecycle.start()
             try:
+                initialize_setup_code()
                 yield
             finally:
                 await lifecycle.stop()

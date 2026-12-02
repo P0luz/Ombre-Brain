@@ -50,25 +50,29 @@ def test_desktop_management_api_first_run_and_authenticated_flow():
 
         assert client.get("/api/update-info").status_code == 401
 
-        auth_before = client.get("/auth/status")
+        # Exercise the code path deliberately when CI supplies a token, even
+        # when Docker presents local published-port traffic as the gateway.
+        setup_headers = {"X-Forwarded-Proto": "http"} if SETUP_TOKEN else {}
+        auth_before = client.get("/auth/status", headers=setup_headers)
         assert auth_before.status_code == 200
         assert auth_before.json() == {
             "authenticated": False,
             "setup_needed": True,
+            "setup_requires_code": bool(SETUP_TOKEN),
         }
 
         protected_before = client.get("/api/config")
         assert protected_before.status_code == 401
 
-        setup_headers = (
-            {"X-Ombre-Setup-Token": SETUP_TOKEN} if SETUP_TOKEN else {}
-        )
         if SETUP_TOKEN:
             remote_without_token = client.post(
                 "/auth/setup",
                 json={"password": "docker-audit-password"},
+                headers=setup_headers,
             )
             assert remote_without_token.status_code == 403
+            assert remote_without_token.json() == {"error": "Setup code required"}
+            setup_headers["X-Ombre-Setup-Token"] = SETUP_TOKEN
 
         weak_password = client.post(
             "/auth/setup",

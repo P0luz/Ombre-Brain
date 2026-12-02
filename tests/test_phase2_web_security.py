@@ -1,15 +1,24 @@
 import asyncio
 import json
+import logging
+import sys
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import httpx
 import pytest
+from starlette.applications import Starlette
 from starlette.datastructures import Headers
+from starlette.routing import Route
 
 from dehydrator import Dehydrator
 from embedding_engine import GeminiNativeEmbeddingEngine
-from server_app import MCPAuthMiddleware, SecurityHeadersMiddleware
+from server_app import (
+    MCPAuthMiddleware,
+    RuntimeLifecycle,
+    SecurityHeadersMiddleware,
+    install_runtime_lifespan,
+)
 from web import auth as auth_web
 from web import config_api as config_api_web
 from web import import_api as import_api_web
@@ -247,10 +256,11 @@ async def test_security_headers_do_not_duplicate_or_override_existing_policy():
         ),
     ],
 )
-def test_initial_setup_is_local_only_without_bootstrap_token(
+def test_bare_metal_initial_setup_is_local_only_without_bootstrap_token(
     monkeypatch, host, headers, allowed
 ):
     monkeypatch.delenv("OMBRE_SETUP_TOKEN", raising=False)
+    monkeypatch.setattr(auth_web.sh, "in_docker", lambda: False)
     request = SimpleNamespace(
         headers=headers,
         client=SimpleNamespace(host=host),
@@ -348,6 +358,166 @@ def test_remote_initial_setup_accepts_only_matching_bootstrap_token(monkeypatch)
 
     assert auth_web._setup_request_allowed(remote) is True
     assert auth_web._setup_request_allowed(wrong) is False
+
+
+@pytest.fixture
+def setup_app(monkeypatch, tmp_path):
+    for key in (
+        "OMBRE_DASHBOARD_PASSWORD", "OMBRE_SETUP_TOKEN", "OMBRE_BIND_HOST",
+        "OMBRE_BIND_ADDRESS", "OMBRE_TRUSTED_PROXY_CIDRS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(auth_web, "_setup_code", None)
+    monkeypatch.setitem(auth_web.sh.config, "buckets_dir", str(tmp_path))
+    for name in ("_sessions", "_login_failures", "_login_locked_until", "_login_source_lru"):
+        monkeypatch.setattr(auth_web.sh, name, type(getattr(auth_web.sh, name))())
+    monkeypatch.setattr(auth_web.sh, "_credential_generation", 0)
+    monkeypatch.setattr(auth_web, "_revoke_mcp_grants", lambda: None)
+    mcp = FakeMCP()
+    auth_web.register(mcp)
+    app = Starlette(routes=[
+        Route(path, handler, methods=[method])
+        for (method, path), handler in mcp.routes.items()
+    ])
+    return install_runtime_lifespan(app, RuntimeLifecycle(logger=logging.getLogger(__name__)))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    [
+        "gateway", "mapped-gateway", "bare-loopback", "container-loopback-bind",
+        "not-container", "unknown-boundary", "public-boundary", "non-loopback-host",
+        "duplicate-host", "overlong-host-port", "forwarded",
+        "neighbor", "missing-table", "malformed-table", "ambiguous-gateways",
+    ],
+)
+async def test_first_run_status_and_submission_share_no_code_policy(
+    case, setup_app, monkeypatch, tmp_path,
+):
+    allowed = case in {"gateway", "mapped-gateway", "bare-loopback", "container-loopback-bind"}
+    monkeypatch.setattr(auth_web.sh, "in_docker", lambda: case not in {"not-container", "bare-loopback"})
+    if case != "unknown-boundary":
+        monkeypatch.setenv("OMBRE_BIND_ADDRESS", "0.0.0.0" if case == "public-boundary" else "127.0.0.1")
+    if case == "container-loopback-bind":
+        monkeypatch.delenv("OMBRE_BIND_ADDRESS")
+        monkeypatch.setenv("OMBRE_BIND_HOST", "127.0.0.1")
+
+    peer = {
+        "neighbor": "172.23.0.2",
+        "bare-loopback": "127.0.0.1",
+        "mapped-gateway": "::ffff:172.23.0.1",
+    }.get(case, "172.23.0.1")
+    authority = {
+        "non-loopback-host": "ombre.example",
+        "overlong-host-port": "127.0.0.1:" + "9" * 5000,
+    }.get(case, "127.0.0.1:8000")
+    headers = [("Host", authority)]
+    headers += {
+        "duplicate-host": [("Host", "localhost")],
+        "forwarded": [("Forwarded", "for=203.0.113.10")],
+    }.get(case, [])
+
+    route_path = tmp_path / "route"
+    monkeypatch.setattr(auth_web, "_IPV4_ROUTE_TABLE", route_path)
+    if case != "missing-table":
+        gateway_hex = f'{int.from_bytes(bytes([172, 23, 0, 1]), sys.byteorder):08X}'
+        neighbor_hex = f'{int.from_bytes(bytes([172, 23, 0, 2]), sys.byteorder):08X}'
+        routes = [
+            "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT",
+            f"eth0 00000000 {gateway_hex} 0003 0 0 0 00000000 0 0 0",
+        ]
+        if case == "malformed-table":
+            routes.append("eth0 00000000 invalid")
+        elif case == "ambiguous-gateways":
+            routes.append(f"eth1 00000000 {neighbor_hex} 0003 0 0 0 00000000 0 0 0")
+        route_path.write_text("\n".join(routes))
+
+    transport = httpx.ASGITransport(app=setup_app, client=(peer, 40000))
+    async with httpx.AsyncClient(transport=transport, base_url="http://localhost", headers=headers) as client:
+        status = await client.get("/auth/status")
+        assert status.json() == {
+            "authenticated": False,
+            "setup_needed": True,
+            "setup_requires_code": not allowed,
+        }
+        setup = await client.post("/auth/setup", json={"password": "new-dashboard-password"})
+        assert setup.status_code == (200 if allowed else 403)
+        if allowed:
+            assert (await client.get("/auth/status")).json() == {
+                "authenticated": True, "setup_needed": False,
+            }
+        else:
+            assert setup.json() == {"error": "Setup code required"}
+            assert (await client.get("/auth/status")).json() == status.json()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("existing_password", [False, True])
+async def test_runtime_startup_skips_setup_code_with_explicit_configuration(
+    existing_password, setup_app, monkeypatch, capsys,
+):
+    monkeypatch.setenv(
+        "OMBRE_DASHBOARD_PASSWORD" if existing_password else "OMBRE_SETUP_TOKEN",
+        "explicit-secret",
+    )
+    async with setup_app.router.lifespan_context(setup_app):
+        assert auth_web._setup_code is None
+        assert capsys.readouterr().out == ""
+        transport = httpx.ASGITransport(app=setup_app, client=("203.0.113.10", 40000))
+        async with httpx.AsyncClient(transport=transport, base_url="http://ombre.example") as client:
+            headers = {"X-Ombre-Setup-Token": "explicit-secret"}
+            status = await client.get("/auth/status", headers=headers)
+            assert status.json() == ({"authenticated": False, "setup_needed": False} if existing_password else {
+                "authenticated": False, "setup_needed": True, "setup_requires_code": True,
+            })
+            setup = await client.post("/auth/setup", json={"password": "new-dashboard-password"}, headers=headers)
+            assert setup.status_code == (400 if existing_password else 200)
+
+
+@pytest.mark.asyncio
+async def test_startup_setup_code_is_one_time_and_rate_limited(
+    setup_app, monkeypatch, tmp_path, capsys,
+):
+    clock = SimpleNamespace(now=1000.0)
+    monkeypatch.setattr(auth_web.sh, "time", SimpleNamespace(time=lambda: clock.now))
+    transport = httpx.ASGITransport(app=setup_app, client=("127.0.0.1", 40000))
+    async with (
+        setup_app.router.lifespan_context(setup_app),
+        httpx.AsyncClient(transport=transport, base_url="https://localhost",
+                          headers={"X-Forwarded-Proto": "https"}) as client,
+    ):
+        code = auth_web._setup_code
+        assert code
+        startup_lines = capsys.readouterr().out.splitlines()
+        assert len(startup_lines) == 1
+        assert startup_lines[0].endswith(f"First-time setup code: {code}")
+        auth_web.initialize_setup_code()
+        assert capsys.readouterr().out == ""
+        headers = {"X-Ombre-Setup-Token": code}
+        status = await client.get("/auth/status", headers=headers)
+        assert status.json() == {
+            "authenticated": False, "setup_needed": True, "setup_requires_code": True,
+        }
+        body = {"password": "new-dashboard-password"}
+        for _ in range(auth_web.sh._LOGIN_MAX_FAILURES):
+            wrong = await client.post("/auth/setup", json=body, headers={"X-Ombre-Setup-Token": "wrong"})
+            assert wrong.status_code == 403
+            assert wrong.json() == {"error": "Invalid setup code"}
+        limited = await client.post("/auth/setup", json=body, headers=headers)
+        assert limited.status_code == 429
+        another_wrong = await client.post("/auth/setup", json=body, headers={"X-Ombre-Setup-Token": "wrong-again"})
+        assert another_wrong.status_code == 429
+        clock.now += int(limited.headers["retry-after"])
+        setup = await client.post("/auth/setup", json=body, headers=headers)
+        assert setup.status_code == 200
+        assert auth_web._setup_code is None
+        reused = await client.post("/auth/setup", json=body, headers=headers)
+        assert reused.status_code == 400
+        assert reused.json() == {"error": "Already configured"}
+        assert (await client.get("/auth/status")).json() == {"authenticated": True, "setup_needed": False}
+        assert all(code not in response.text for response in (status, wrong, limited, setup, reused))
+        assert all(code not in path.read_text() for path in tmp_path.iterdir())
 
 
 @pytest.mark.asyncio

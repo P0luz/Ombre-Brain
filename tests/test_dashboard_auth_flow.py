@@ -214,61 +214,72 @@ def test_auth_only_initial_loads_do_not_run_before_authentication():
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node.js is unavailable")
-def test_setup_form_warns_only_when_not_on_a_loopback_host():
-    section = _dashboard_section(
-        "function _isLikelyLoopbackHost()", "function showAuthError"
-    )
-
-    def _remote_warning_display(hostname: str) -> str:
-        script = f"""
-const window = {{ location: {{ hostname: {json.dumps(hostname)} }} }};
+@pytest.mark.parametrize("requires_code", [True, False])
+def test_setup_form_requests_and_sends_code_only_when_required(requires_code):
+    section = _dashboard_section("async function checkAuth()", "function showLogin()")
+    warning_markup = _dashboard_section('id="auth-setup-remote-warning"', "</div>")
+    assert 'id="auth-setup-code"' in warning_markup
+    assert "docker logs" in warning_markup
+    script = f"""
+const window = {{location: {{hostname: '127.0.0.1'}}}};
 let _dashboardAuthGeneration = 0;
 const elements = new Map();
 const document = {{
   getElementById(id) {{
-    if (!elements.has(id)) elements.set(id, {{textContent:'', style:{{}}}});
+    if (!elements.has(id)) elements.set(id, {{value:'', textContent:'', style:{{}}}});
     return elements.get(id);
   }},
 }};
 function invalidateAuthenticatedDashboardSession() {{}}
+async function finishDashboardAuthentication() {{}}
+let sentCode;
 async function fetch(url, options) {{
-  return {{ async json() {{ return {{authenticated:false, setup_needed:true}}; }} }};
+  if (url === '/auth/status') {{
+    return {{async json() {{return {{setup_needed:true, setup_requires_code:{json.dumps(requires_code)}}};}}}};
+  }}
+  if (url !== '/auth/setup') throw new Error('unexpected fetch: ' + url);
+  sentCode = options.headers.get('X-Ombre-Setup-Token');
+  return {{ok:true}};
 }}
 """ + section + r"""
-
 (async function() {
   await checkAuth();
-  const el = document.getElementById('auth-setup-remote-warning');
-  process.stdout.write(JSON.stringify({display: el.style.display}));
+  const prompt = document.getElementById('auth-setup-remote-warning');
+  const code = document.getElementById('auth-setup-code');
+  code.value = ' sample-code ';
+  document.getElementById('auth-setup-pwd').value = 'new-password';
+  document.getElementById('auth-setup-pwd2').value = 'new-password';
+  await doSetup();
+  process.stdout.write(JSON.stringify({display:prompt.style.display, sentCode, remainingCode:code.value}));
 })().catch(error => {
   console.error(error);
   process.exit(1);
 });
 """
-        completed = subprocess.run(
-            [shutil.which("node"), "-e", script],
-            check=True,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-        )
-        return json.loads(completed.stdout)["display"]
-
-    assert _remote_warning_display("ombre.example.com") == "block"
-    assert _remote_warning_display("localhost") == "none"
-    assert _remote_warning_display("127.0.0.1") == "none"
-    assert _remote_warning_display("127.5.6.7") == "none"
+    completed = subprocess.run(
+        [shutil.which("node"), "-e", script],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert json.loads(completed.stdout) == {
+        "display": "block" if requires_code else "none",
+        "sentCode": "sample-code" if requires_code else None,
+        "remainingCode": "",
+    }
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node.js is unavailable")
-def test_setup_failure_explains_the_local_only_restriction():
+@pytest.mark.parametrize(
+    ("backend_error", "message"),
+    [
+        ("Setup code required", "请在引导中输入设置码"),
+        ("Invalid setup code", "设置码不正确"),
+    ],
+)
+def test_setup_failure_guides_user_to_enter_or_correct_the_code(backend_error, message):
     setup_source = _dashboard_section(
         "function showAuthError(msg)", "function showLogin()"
-    )
-    backend_error = (
-        "Initial password setup is local-only. Set OMBRE_DASHBOARD_PASSWORD "
-        "before public deployment, or supply X-Ombre-Setup-Token matching "
-        "OMBRE_SETUP_TOKEN."
     )
     script = f"""
 const elements = new Map([
@@ -309,9 +320,10 @@ async function fetch(url) {{
     )
     result = json.loads(completed.stdout)
 
-    assert "OMBRE_DASHBOARD_PASSWORD" in result["text"]
-    assert "OMBRE_SETUP_TOKEN" in result["text"]
-    assert "X-Ombre-Setup-Token" in result["text"]
+    assert message in result["text"]
+    if backend_error == "Setup code required":
+        assert "OMBRE_DASHBOARD_PASSWORD" in result["text"]
+    assert "curl" not in result["text"]
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node.js is unavailable")
