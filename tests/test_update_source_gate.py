@@ -157,13 +157,25 @@ def test_legacy_archive_compatibility_requires_284_release_lock():
     - 旧更新器仍会判「依赖变了」并触发一次依赖安装；v2.8.4 之前、没有 lock 感知回退的实例，
       这次热更新后同样可能走不通旧的 legacy 回退路径，需要手动升级一次——和 08-09 一样。
     - 新锁在推进当天跑 pip-audit 无已知漏洞；全量测试见 CI。
+
+    2026-12-01（testing）：pip-audit 报 pyjwt==2.14.0（PYSEC-2026-4141 / PYSEC-2026-4183，2.15.0 起修复）
+    和 certifi==2026.7.22（PYSEC-2026-4320，2026.10.18 起修复）。这次**没有推进整体快照**：
+    UV_EXCLUDE_NEWER 仍是 2026-09-12，只在仓库根的 uv.toml 里用 exclude-newer-package 对这两个包
+    单独放宽到 2026-12-01，解析到 pyjwt 2.15.1 和 certifi 2026.11.20。评估结论是轻量变更，
+    和 2026-08-25 加 tzdata 那次同类，不是 08-09 / 09-30 那种破坏性变更：
+
+    - 发布锁的 diff 只有这两个包的版本号和哈希共 14 行，其余包的版本一个都没动，解析树没有重新收敛。
+    - 两个都是间接依赖（pyjwt 经 mcp，certifi 经 httpx / httpcore），源码不直接 import。
+    - 旧更新器仍会把「依赖变了」判为真并触发一次依赖安装，这条路径本身没变。
+    - 新锁在当天跑 pip-audit 无已知漏洞。
+    - 以后整体推进快照超过 2026-12-01 时，把 uv.toml 里对应条目删掉。
     """
     repo_root = Path(meta.__file__).resolve().parents[2]
     lock_bytes = (repo_root / "requirements.lock.txt").read_bytes()
     normalized = lock_bytes.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
 
     assert hashlib.sha256(normalized).hexdigest() == (
-        "02af798b5128d08352c53ca6ae387bec223763ea6330c82c36a48cd2011a5882"
+        "2512afd3bf86af1404ab0d2058513469852b8c19947d55c9fcbc255cbc851f5d"
     ), (
         "requirements.lock.txt 已变化：确认这次变化是否会影响还没升级过的旧版"
         "热更新器（尤其 v2.8.4 之前、缺少 lock 感知回退逻辑的实例），评估后再把"
