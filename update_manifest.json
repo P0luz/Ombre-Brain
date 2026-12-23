@@ -197,13 +197,13 @@
     },
     {
       "path": "src/ombrebrain/autorecall/service.py",
-      "sha256": "747944dc4879f63fe7c815e40bd6b8713430127f45f51e14724698a90885625f",
-      "size": 36328
+      "sha256": "31f043bb8e1d21072a4f7b2dda934b9a9d9cb947a4ba946cf47d84d36c17c234",
+      "size": 36967
     },
     {
       "path": "src/ombrebrain/autorecall/transcript_store.py",
-      "sha256": "ecd0bd7c343bba6004a6c7b53901404ecca91f0b597b99023831bfdc2b3c7f6a",
-      "size": 23142
+      "sha256": "01f546e94a3cdf9a537156433b9f0777e6692213bc92d4d6ffd14120d5272df1",
+      "size": 24143
     },
     {
       "path": "src/ombrebrain/domain/__init__.py",

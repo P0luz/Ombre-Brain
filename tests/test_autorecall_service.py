@@ -742,3 +742,71 @@ def test_v2_compact_paths_keep_branches_distinct(tmp_path):
                for i, path in enumerate([["root", "a", "same"], ["root", "b", "same"], ["other", "a", "same"]])]
     store.save_injection_state("branches", {"revision": 0, "records": records})
     assert store.injection_state("branches")["records"] == records
+
+
+def test_last_turns_preserves_complete_rounds_and_backfill_order(tmp_path, monkeypatch):
+    store = TranscriptStore(tmp_path)
+    assert store.last_turns("s", 1) == [] and not store.exists
+    # 同秒按 seq 排序，最后补存的用户消息按 at 插回中间。
+    store.append("s", [
+        {"role": role, "text": str(i), "at": f"2026-10-14T00:00:0{second}Z"}
+        for i, (role, second) in enumerate([
+            ("assistant", 0), ("user", 1), ("assistant", 3), ("assistant", 3),
+            ("assistant", 4), ("user", 2),
+        ])
+    ])
+    store.append("solo", [{"role": "assistant", "text": str(i)} for i in range(5)])
+    turns = store.session_turns("s")
+    solo = store.session_turns("solo")
+    monkeypatch.setattr(store, "session_turns", lambda *_: pytest.fail("不应加载整段会话"))
+    assert store.last_turns("s", 0) == []
+    assert store.last_turns("s", 1) == turns[2:]
+    assert store.last_turns("s", 2) == store.last_turns("s", 10) == turns[1:]
+    assert store.last_turns("solo", 2) == solo[-4:]
+
+
+@pytest.mark.asyncio
+async def test_stop_without_fresh_buckets_saves_without_loading_history(tmp_path, monkeypatch):
+    old = (datetime.now() - timedelta(days=3)).isoformat()
+    svc = _svc(tmp_path, [_b("old", "工作", created=old)])
+    with monkeypatch.context() as patch:
+        patch.setattr(svc.store, "session_turns", lambda *_: pytest.fail("无新桶时无需读原文"))
+        assert await svc.on_stop("s", _turns(1)) == {"added": 2, "user_turns": 1, "links": 0}
+    svc.bucket_mgr.buckets["new"] = _b("new", "工作", created=datetime.now().isoformat())
+    # 新桶晚到，补存时要连到先前已保存的原文，重复收尾不重复写入。
+    for added in (2, 0):
+        result = await svc.on_session_end("s", _turns(2))
+        assert result["added"] == added and result["links"] == 2
+        assert len(svc.store.links_for_bucket("new")) == 2
+
+
+@pytest.mark.asyncio
+async def test_recall_rechecks_metadata_and_content_beyond_first_batch(tmp_path):
+    buckets = [_b(str(i), "散步") for i in range(256)] + [_b("tail", "重庆火锅", tags=[])]
+    svc = _svc(tmp_path, buckets, agree_top=0)
+    assert await svc.recall("记得火锅吗") == [buckets[-1]]
+    index = svc._index
+    assert await svc.recall("记得火锅吗") == [buckets[-1]]
+    assert svc._index is index
+    buckets[-1]["metadata"]["tags"].append("__letter__")
+    assert await svc.recall("记得火锅吗") == []
+    buckets[-1]["metadata"]["tags"].clear()
+    buckets[-1]["content"] = "下雨"
+    assert await svc.recall("记得火锅吗") == []
+    assert await svc.recall("记得下雨吗") == [buckets[-1]]
+    del svc.bucket_mgr.buckets["tail"]
+    assert await svc.recall("记得下雨吗") == []
+
+
+@pytest.mark.asyncio
+async def test_empty_stop_and_concurrent_backfill(tmp_path):
+    svc = _svc(tmp_path, [_b("new", "工作", created=datetime.now().isoformat())])
+    assert (await svc.on_stop("s", []))["links"] == 0
+    assert svc.bucket_mgr.list_calls == []
+    results = await asyncio.gather(
+        svc.on_stop("s", _turns(1, start=1)),
+        svc.on_session_end("s", _turns(2)),
+    )
+    assert sum(r["added"] for r in results) == 4
+    assert len(svc.store.session_turns("s")) == 4
+    assert len(svc.store.links_for_bucket("new")) == 2

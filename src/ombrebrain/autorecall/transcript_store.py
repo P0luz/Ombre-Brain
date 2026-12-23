@@ -464,17 +464,41 @@ class TranscriptStore:
         )
         return [dict(r) for r in rows if r["role"] in roles]
 
-    def session_started_at(self, session_id: str) -> str:
-        rows = self._read("SELECT started_at FROM sessions WHERE session_id = ?", (str(session_id),))
+    def session_started_at(self, session_id: str, *, require_turns: bool = False) -> str:
+        sql = "SELECT started_at FROM sessions WHERE session_id = ?"
+        if require_turns:
+            sql += " AND EXISTS (SELECT 1 FROM turns WHERE turns.session_id = sessions.session_id)"
+        rows = self._read(sql, (str(session_id),))
         return rows[0]["started_at"] if rows else ""
 
     def last_turns(self, session_id: str, rounds: int) -> list[dict]:
         """某会话最后 ``rounds`` 轮（一轮 = 一条用户消息起，到下一条用户消息前）。"""
-        turns = self.session_turns(session_id)
-        starts = [i for i, t in enumerate(turns) if t["role"] == "user"]
-        if not starts or rounds <= 0:
-            return turns[-rounds * 2:] if rounds > 0 else []
-        return turns[starts[max(0, len(starts) - rounds)]:]
+        if rounds <= 0 or not self.exists:
+            return []
+        turns = []
+        users = boundary = 0
+        # 单个游标保持同一读取快照。补存可能乱序，同秒仍按 seq 决定先后。
+        with self._lock:
+            connection = self._connect()
+            try:
+                rows = connection.execute(
+                    "SELECT id, seq, role, text, at, created_at FROM turns "
+                    "WHERE session_id = ? AND role IN ('user', 'assistant') ORDER BY at DESC, seq DESC",
+                    (str(session_id),),
+                )
+                for row in rows:
+                    turns.append(dict(row))
+                    if row["role"] == "user":
+                        users += 1
+                        boundary = len(turns)
+                        if users == rounds:
+                            break
+            finally:
+                connection.close()
+        # 轮次不足时去掉开场白；没有用户消息时沿用最后 2N 条的兜底。
+        del turns[boundary or 2 * rounds:]
+        turns.reverse()
+        return turns
 
     def latest_session(self, exclude: str = "", cwd: str = "") -> str:
         """同一个项目目录里、除当前会话外最近的一段对话。不知道 cwd 就不猜，返回空。"""

@@ -257,14 +257,25 @@ class AutoRecallService:
             return False
         return _SURFACE_POLICY.evaluate_bucket(bucket, mode="search").allowed
 
+    @staticmethod
+    def _index_fingerprint(buckets: list[dict]) -> int:
+        # 外部编辑也能改变可见性。每次仍核对完整 metadata，分批编码以减少
+        # 逐桶构造 JSON 编码器的开销，同时避免把整库正文拼成一个大字符串。
+        parts = []
+        batch_size = 256
+        for start in range(0, len(buckets), batch_size):
+            batch = buckets[start:start + batch_size]
+            metadata = json.dumps(
+                [b.get("metadata") or {} for b in batch],
+                sort_keys=True, ensure_ascii=False, default=str,
+            )
+            docs = tuple((str(b.get("id")), b.get("content") or "") for b in batch)
+            parts.append(hash((docs, metadata)))
+        return hash(tuple(parts))
+
     async def _ensure_index(self) -> None:
         buckets = await self.bucket_mgr.list_all(include_archive=False)
-        # 整份 metadata 都进指纹：改成 pinned / feel / 加信件锁之后，旧索引不能继续把它召回出来。
-        fingerprint = hash(tuple(
-            (str(b.get("id")), b.get("content") or "",
-             json.dumps(b.get("metadata") or {}, sort_keys=True, ensure_ascii=False, default=str))
-            for b in buckets
-        ))
+        fingerprint = self._index_fingerprint(buckets)
         if fingerprint == self._fingerprint and self._index is not None:
             return
         async with self._index_lock:
@@ -585,9 +596,8 @@ class AutoRecallService:
 
     async def link_session(self, session_id: str) -> int:
         """本会话开始后新建的桶 ↔ 本会话原文，按 BM25 相似度连线；分数照存，不设门槛。"""
-        started = await asyncio.to_thread(self.store.session_started_at, session_id)
-        turns = await asyncio.to_thread(self.store.session_turns, session_id)
-        if not started or not turns:
+        started = await asyncio.to_thread(self.store.session_started_at, session_id, require_turns=True)
+        if not started:
             return 0
         try:
             since = datetime.fromisoformat(started).astimezone().replace(tzinfo=None) - timedelta(minutes=5)
@@ -605,6 +615,10 @@ class AutoRecallService:
             if created >= since:
                 fresh.append(bucket)
         if not fresh:
+            return 0
+        # 原文已经落库。只有需要连线时才读取完整会话，保留补存和重试的全部候选。
+        turns = await asyncio.to_thread(self.store.session_turns, session_id)
+        if not turns:
             return 0
         index = BM25Index([t["text"] for t in turns])
         links: list[tuple[str, str, float]] = []
